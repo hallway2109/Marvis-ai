@@ -5,10 +5,10 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /**
- * Reads the build-time encrypted assets (assets/vault/*.enc). There are no plaintext skills anywhere on storage: files
- * are decrypted in RAM by the native library, handed to the caller as a byte array, and wiped when the caller is done.
- * Honest limit: this is protection against unzipping the APK. Anything the app can decrypt at runtime, a determined
- * attacker with a debugger on a rooted phone can also reach.
+ * Reads the build-time encrypted assets (assets/vault/<name>.enc). There are no plaintext skills anywhere on storage:
+ * files are decrypted in RAM by the native library, handed to the caller as a byte array, and wiped when the caller is
+ * done. Honest limit: this is protection against unzipping the APK. Anything the app can decrypt at runtime, a
+ * determined attacker with a debugger on a rooted phone can also reach.
  */
 class SkillVault(private val ctx: Context) {
 
