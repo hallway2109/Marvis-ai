@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.content.pm.PackageManager
 import android.Manifest
 import android.media.AudioFormat
@@ -25,6 +27,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.marvis.ai.MainActivity
 import com.marvis.ai.MarvisApp
+import com.marvis.ai.core.audio.FarFieldMic
 import com.marvis.ai.MarvisRuntime
 import com.marvis.ai.ai.Emotion
 import com.marvis.ai.ai.Phrase
@@ -58,6 +61,7 @@ class MarvisVoiceService : Service() {
         const val ACTION_STOP = "com.marvis.ai.STOP_VOICE"
         private const val CHANNEL = "voice"
         private const val NOTIF_ID = 7
+        @Volatile var running = false
         private const val COMMAND_WINDOW_MS = 15_000L
         private const val WATCHDOG_MS = 14_000L
         private const val SPEECH_WATCHDOG_MS = 30_000L
@@ -130,7 +134,7 @@ class MarvisVoiceService : Service() {
     private var cmdScreenLock: PowerManager.WakeLock? = null
     private var errorStreak = 0
     private var mediaHold = false         // mic deliberately closed: media is playing
-    private var mediaIdleSince = 0L
+    private var mediaPlaying = false
     private var explicitUntil = 0L        // the user asked for the mic: don't close it for media until then
 
     private val restartRunnable = Runnable { startListening() }
@@ -154,24 +158,34 @@ class MarvisVoiceService : Service() {
     }
 
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
+    private val releaseRunnable = Runnable { mediaHold = false; updatePaused() }
 
     /**
-     * Media-aware listening. A speech recognizer asks Android for audio focus, which makes YouTube and music apps
-     * pause or duck every time it starts. So while media plays the wake-word mic stays CLOSED; it reopens by itself
-     * 2.5 seconds after the media stops, or at once when you tap the orb. (Switch in Settings to listen anyway.)
+     * Media-aware listening, driven by Android's playback callback (no polling loop, no battery cost). A speech recognizer
+     * asks for audio focus, which makes YouTube and music apps pause or duck whenever it starts. So while media plays the
+     * wake-word mic stays CLOSED; it reopens 2.5 s after the media stops, or at once when you tap the orb.
+     * (A switch in Settings lets you listen anyway.)
      */
-    private val mediaPoll = object : Runnable {
-        override fun run() {
-            val now = System.currentTimeMillis()
-            val playing = audioManager.isMusicActive && !speaking
-            if (playing) mediaIdleSince = 0L else if (mediaIdleSince == 0L) mediaIdleSince = now
-            val explicit = now < explicitUntil || isCommandMode() || brain.awaitingAnswer.value
-            val keepListening = settings.listenDuringMedia.value
-            val wantHold = playing && !explicit && !keepListening
-            val release = mediaHold && ((!playing && now - mediaIdleSince >= 2500L) || explicit || keepListening)
-            if (wantHold && !mediaHold) { mediaHold = true; updatePaused() }
-            else if (release) { mediaHold = false; updatePaused() }
-            main.postDelayed(this, 1200)
+    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+            val playing = configs.any {
+                val u = it.audioAttributes.usage
+                u == AudioAttributes.USAGE_MEDIA || u == AudioAttributes.USAGE_GAME
+            }
+            main.post { mediaPlaying = playing; evaluateMedia() }
+        }
+    }
+
+    private fun evaluateMedia() {
+        val explicit = System.currentTimeMillis() < explicitUntil || isCommandMode() || brain.awaitingAnswer.value
+        val keepListening = settings.listenDuringMedia.value
+        if (mediaPlaying && !explicit && !keepListening) {
+            main.removeCallbacks(releaseRunnable)
+            if (!mediaHold) { mediaHold = true; updatePaused() }
+        } else if (mediaHold) {
+            main.removeCallbacks(releaseRunnable)
+            if (explicit || keepListening) { mediaHold = false; updatePaused() }
+            else if (!mediaPlaying) main.postDelayed(releaseRunnable, 2500L)       // media ended: reopen after a short pause
         }
     }
 
@@ -179,6 +193,7 @@ class MarvisVoiceService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        running = true
         if (!MarvisRuntime.active) {
             stopSelf()
             return
@@ -223,6 +238,7 @@ class MarvisVoiceService : Service() {
             VoiceBus.requests.collect {
                 explicitUntil = System.currentTimeMillis() + 25_000L    // you asked for the mic: open it even over media
                 if (mediaHold) { mediaHold = false; updatePaused() }
+                main.postDelayed({ evaluateMedia() }, 25_500L)               // after the explicit window, close again if media still plays
                 awaitingCommand = true
                 commandDeadline = System.currentTimeMillis() + COMMAND_WINDOW_MS
                 recognizer?.cancel()
@@ -249,11 +265,20 @@ class MarvisVoiceService : Service() {
         scope.launch {
             VoiceBus.state.map { it.mode == VoiceMode.COMMAND }.distinctUntilChanged().collect { cmd ->
                 if (cmd) app.smartAudio.engage() else app.smartAudio.release()
+                evaluateMedia()
             }
         }
 
         main.postDelayed(refreshRunnable, REFRESH_MS)
-        main.postDelayed(mediaPoll, 1500)
+        runCatching {
+            mediaPlaying = audioManager.activePlaybackConfigurations.any {
+                val u = it.audioAttributes.usage
+                u == AudioAttributes.USAGE_MEDIA || u == AudioAttributes.USAGE_GAME
+            }
+            audioManager.registerAudioPlaybackCallback(playbackCallback, main)
+        }
+        scope.launch { settings.listenDuringMedia.collect { evaluateMedia() } }
+        evaluateMedia()
         restart(300)
     }
 
@@ -278,6 +303,8 @@ class MarvisVoiceService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
+        runCatching { audioManager.unregisterAudioPlaybackCallback(playbackCallback) }
         farFieldMic?.stop()
         main.removeCallbacksAndMessages(null)
         recognizer?.destroy()

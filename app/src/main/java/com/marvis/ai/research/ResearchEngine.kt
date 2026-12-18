@@ -1,6 +1,6 @@
 package com.marvis.ai.research
 
-import com.marvis.ai.ai.OpenRouterRepository
+import com.marvis.ai.core.network.BrainClient
 import com.marvis.ai.live.FreeApis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -21,7 +21,7 @@ import java.net.URLEncoder
  *  3. SYNTHESISE: ONE free-model call writes a spoken summary and a structured report using ONLY what was found,
  *     and Marvis appends the list of sources actually used.
  */
-class ResearchEngine(private val repo: OpenRouterRepository, private val apis: FreeApis) {
+class ResearchEngine(private val repo: BrainClient, private val apis: FreeApis) {
 
     data class Finding(val source: String, val title: String, val text: String, val url: String?)
     data class Report(val topic: String, val summary: String, val body: String, val sourcesUsed: List<String>)

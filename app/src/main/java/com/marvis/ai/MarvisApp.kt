@@ -38,6 +38,7 @@ class MarvisApp : Application() {
         super.onCreate()
         instance = this
         db = Room.databaseBuilder(this, MarvisDatabase::class.java, "marvis.db").build()
+        com.marvis.ai.core.watchdog.Watchdog.schedule(this)
         smartAudio.restoreIfNeeded()          // a crash while muted must never leave the volume at zero
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL_REMINDERS, "Reminders & alarms", NotificationManager.IMPORTANCE_HIGH))

@@ -5,7 +5,9 @@ import android.media.AudioAttributes
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.annotation.SuppressLint
 import android.speech.tts.UtteranceProgressListener
+import com.marvis.ai.core.audio.SpeechLevel
 import com.marvis.ai.ai.Emotion
 import com.marvis.ai.ai.Segment
 import java.util.Locale
@@ -46,15 +48,28 @@ class TtsManager(
     private val backlog = ArrayList<Triple<List<Segment>, Boolean, Locale?>>()
 
     private val listener = object : UtteranceProgressListener() {
+        @Volatile private var sampleRate = 22_050
+
         override fun onStart(id: String?) {
+            SpeechLevel.onSpeakStart()
             val e = id?.let { emotionOf[it] } ?: return
             onState(true, e)
         }
-        override fun onDone(id: String?) = finished(id)
+        override fun onDone(id: String?) { SpeechLevel.onSpeakEnd(); finished(id) }
         @Deprecated("Deprecated in Java")
-        override fun onError(id: String?) = finished(id)
-        override fun onError(id: String?, errorCode: Int) = finished(id)
-        override fun onStop(id: String?, interrupted: Boolean) = finished(id)
+        override fun onError(id: String?) { SpeechLevel.onSpeakEnd(); finished(id) }
+        override fun onError(id: String?, errorCode: Int) { SpeechLevel.onSpeakEnd(); finished(id) }
+        override fun onStop(id: String?, interrupted: Boolean) { SpeechLevel.onSpeakEnd(); finished(id) }
+
+        // Lip-sync for the golden orb: the loudness of Marvis's own voice, never the microphone.
+        override fun onBeginSynthesis(utteranceId: String?, sampleRateInHz: Int, audioFormat: Int, channelCount: Int) {
+            if (sampleRateInHz > 0) sampleRate = sampleRateInHz
+        }
+        @SuppressLint("Override", "NewApi")            // Android 14+; older systems simply never call it
+        override fun onAudioAvailable(utteranceId: String?, audio: ByteArray?) {
+            if (audio != null) SpeechLevel.onAudio(audio, sampleRate)
+        }
+        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) { SpeechLevel.onWord() }
     }
 
     init { start() }

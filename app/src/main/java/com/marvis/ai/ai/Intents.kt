@@ -7,6 +7,11 @@ sealed interface LiveIntent {
     data class Convert(val amount: Double, val from: String, val to: String) : LiveIntent
     data class Crypto(val coinId: String, val label: String) : LiveIntent
     data class GitHub(val query: String) : LiveIntent
+    data class AirQuality(val city: String) : LiveIntent                    // "" = where you are (GPS)
+    data class Define(val word: String) : LiveIntent
+    data class Navigate(val destination: String) : LiveIntent
+    data class WebSearch(val query: String) : LiveIntent
+    data object WhereAmI : LiveIntent
     data class Diagnose(val kind: DiagKind) : LiveIntent
     data class Troubleshoot(val topic: TroubleTopic, val app: String) : LiveIntent
 }
@@ -70,6 +75,23 @@ object Intents {
 
         troubleshoot(t)?.let { return it }
         diagnose(t)?.let { return it }
+
+        if (Regex("^(?:where am i|what s my (?:current )?location|which city am i in|what is my location)$").matches(t)) return LiveIntent.WhereAmI
+        if (Regex("\\b(air quality|aqi|pollution)\\b").containsMatchIn(t)) {
+            val city = CITY_AFTER.find(t)?.groupValues?.get(1)?.trim().orEmpty()
+            return LiveIntent.AirQuality(city.removePrefix("the ").trim())
+        }
+        Regex("^(?:please )?(?:define|definition of|dictionary|meaning of|what is the meaning of) ([a-z]{2,25})$|^what does ([a-z]{2,25}) mean$").matchEntire(t)?.let { m ->
+            return LiveIntent.Define(m.groupValues.drop(1).first { it.isNotBlank() })
+        }
+        Regex("^(?:please )?(?:navigate|take me|drive me|route me|directions|show me the way) (?:me )?(?:to|towards) (.+)$|^(?:please )?directions to (.+)$|^(?:how do i|how can i|how to) get to (.+)$").matchEntire(t)?.let { m ->
+            val d = m.groupValues.drop(1).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            if (d.isNotEmpty()) return LiveIntent.Navigate(d)
+        }
+        Regex("^(?:please )?(?:search (?:the )?(?:web|internet|online) for|web search|google|search online for|look up online|search the web) (.+)$|^(?:please )?look up (.+?) online$").matchEntire(t)?.let { m ->
+            val q = m.groupValues.drop(1).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            if (q.isNotEmpty()) return LiveIntent.WebSearch(q)
+        }
 
         CONVERT.matchEntire(t)?.let { m ->
             val amount = m.groupValues[1].toDoubleOrNull() ?: 1.0

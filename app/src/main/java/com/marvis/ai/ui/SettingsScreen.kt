@@ -97,35 +97,8 @@ fun SettingsScreen(
             Text("Settings", fontSize = 20.sp, fontWeight = FontWeight.Light)
         }
 
-        Section("OpenRouter (free tier)") {
-            Text(statusLabel, color = statusColor, fontWeight = FontWeight.Medium)
-            if (apiDetail.isNotBlank()) Text(apiDetail, fontSize = 12.sp, color = Color(0xFFB8C0D8))
-            Text(if (savedKey.isBlank()) "No key saved" else "Saved key: ••••${savedKey.takeLast(4)}",
-                fontSize = 12.sp, color = MarvisTextDim)
-            OutlinedTextField(
-                value = keyInput, onValueChange = { keyInput = it }, singleLine = true,
-                label = { Text("Paste your free OpenRouter key (sk-or-…)") },
-                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showKey = !showKey }) {
-                        Icon(if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, "Show key")
-                    }
-                },
-                modifier = Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = {
-                    if (keyInput.isNotBlank()) {
-                        if (!keyInput.trim().startsWith("sk-or-")) {
-                            Toast.makeText(ctx, "Saved, but OpenRouter keys normally start with sk-or-", Toast.LENGTH_LONG).show()
-                        }
-                        settings.saveApiKey(keyInput); keyInput = ""; onTestKey()
-                    }
-                }) { Text("Save key") }
-                OutlinedButton(onClick = { settings.saveApiKey(""); onTestKey() }) { Text("Remove") }
-                TextButton(onClick = onTestKey) { Text("Test") }
-            }
-            Text("Marvis is locked to OpenRouter's FREE models: the openrouter/free router for chat, and a free coding model for code help. Get a key at openrouter.ai/keys: no card and no credits needed. A free account allows about 50 AI requests a day (it resets at midnight UTC), so Marvis answers everything it can by itself: opening and closing apps, typing, scrolling, weather, news, rates and phone checks use no AI request at all.",
-                fontSize = 11.sp, color = MarvisTextDim)
+        Section("Brain AI") {
+            com.marvis.ai.ui.orb.BrainProviderPanel(settings, apiStatus, apiDetail, onTest = onTestKey, onSwitched = onTestKey)
         }
 
         Section("Wake word") {
@@ -201,9 +174,9 @@ fun SettingsScreen(
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = voiceName.isEmpty(), onClick = { settings.setVoiceName("") }, label = { Text("Auto (male)") })
-                voices.take(12).forEach { v ->
-                    FilterChip(selected = voiceName == v, onClick = { settings.setVoiceName(v) },
-                        label = { Text(v.substringBefore("-local").takeLast(18)) })
+                val labels = com.marvis.ai.core.audio.VoiceLabels.map(voices)
+                voices.take(16).forEach { v ->
+                    FilterChip(selected = voiceName == v, onClick = { settings.setVoiceName(v) }, label = { Text(labels[v] ?: v) })
                 }
             }
             Text("Android doesn't say which voices are male, so Auto picks known male Google voices when they're installed. Pick another here, and install more under Android Settings > Text-to-speech.",
@@ -277,6 +250,9 @@ fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(24.dp))
+
+        // Never let the last row hide behind the Android navigation bar.
+        Spacer(Modifier.navigationBarsPadding().height(28.dp))
     }
 }
 
@@ -354,10 +330,10 @@ internal fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> U
 internal fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.fillMaxWidth().background(MarvisSurface, RoundedCornerShape(16.dp))
-            .border(1.dp, Color(0x332EE6D6), RoundedCornerShape(16.dp)).padding(16.dp),
+            .border(1.dp, MarvisAccent.copy(alpha = 0.2f), RoundedCornerShape(16.dp)).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(title.uppercase(), fontFamily = FontFamily.Monospace, fontSize = 12.sp, letterSpacing = 2.sp, color = Color(0xFF2EE6D6))
+        Text(title.uppercase(), fontFamily = FontFamily.Monospace, fontSize = 12.sp, letterSpacing = 2.sp, color = MarvisAccent)
         content()
     }
 }

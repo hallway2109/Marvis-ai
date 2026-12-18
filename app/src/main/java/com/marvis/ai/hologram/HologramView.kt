@@ -28,7 +28,7 @@ class HologramView(context: Context) : View(context) {
     private val dp = resources.displayMetrics.density
     private var mesh: Mesh = Meshes.reactor()
     private var proj = Projected(mesh.vertexCount)
-    var tint: Int = 0xFF2EE6D6.toInt()
+    var tint: Int = 0xFFFFB300.toInt()
 
     private var yaw = 0.7f
     private var pitch = -0.30f
@@ -140,14 +140,14 @@ class HologramPanel(private val ctx: Context, private val onClose: () -> Unit) {
     private val title = TextView(ctx)
     private val bullets = TextView(ctx)
     private val foot = TextView(ctx)
-    private val cyan = 0xFF2EE6D6.toInt()
+    private val cyan = 0xFFFFB300.toInt()
 
     val view: View = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
             setColor(0xF2000000.toInt())
             cornerRadius = 18 * dp
-            setStroke((1.2f * dp).toInt(), 0x992EE6D6.toInt())
+            setStroke((1.2f * dp).toInt(), 0x99FFB300.toInt())
         }
         setPadding((14 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
 
@@ -174,7 +174,7 @@ class HologramPanel(private val ctx: Context, private val onClose: () -> Unit) {
         typeface = Typeface.MONOSPACE
         setTextColor(cyan)
         setPadding((9 * dp).toInt(), (5 * dp).toInt(), (9 * dp).toInt(), (5 * dp).toInt())
-        background = GradientDrawable().apply { cornerRadius = 10 * dp; setStroke((1 * dp).toInt(), 0x662EE6D6.toInt()) }
+        background = GradientDrawable().apply { cornerRadius = 10 * dp; setStroke((1 * dp).toInt(), 0x66FFB300.toInt()) }
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .apply { leftMargin = (6 * dp).toInt() }
         setOnClickListener { action() }

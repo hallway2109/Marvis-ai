@@ -7,10 +7,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
+      - name: Install NDK and CMake (for the native vault and audio library)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.10.2 }
-      - name: Add API key (repo secret GEMINI_API_KEY)
-        run: echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" > local.properties
-      - run: gradle :app:assembleDebug
+      - name: Build debug APK (skills and utility keys are encrypted during this step)
+        env:
+          # Optional. Add them under Settings > Secrets and variables > Actions. Never commit them.
+          MARVIS_TAVILY_KEY: ${{ secrets.MARVIS_TAVILY_KEY }}
+          MARVIS_GITHUB_KEY: ${{ secrets.MARVIS_GITHUB_KEY }}
+        run: gradle :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with: { name: marvis-debug-apk, path: app/build/outputs/apk/debug/*.apk }

@@ -1,3 +1,5 @@
-# Copy to local.properties (never commit it)
-sdk.dir=/path/to/Android/Sdk
-GEMINI_API_KEY=your_key_from_aistudio.google.com
+# Copy to local.properties (it is git-ignored). Only needed for LOCAL builds; in GitHub Actions use repository secrets instead.
+# sdk.dir=/path/to/Android/Sdk
+# Optional developer utility keys, encrypted into the app's vault at build time:
+# MARVIS_TAVILY_KEY=<your Tavily key>
+# MARVIS_GITHUB_KEY=<your GitHub token>

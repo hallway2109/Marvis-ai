@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -73,10 +74,10 @@ private fun VaultForm(
     var user by remember { mutableStateOf(user0) }
     var pass by remember { mutableStateOf(pass0) }
     Column(
-        Modifier.fillMaxSize().background(Color.Black).systemBarsPadding().padding(20.dp),
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("SAVE LOGIN", fontSize = 13.sp, color = Color(0xFF2EE6D6), letterSpacing = 3.sp)
+        Text("SAVE LOGIN", fontSize = 13.sp, color = MarvisAccent, letterSpacing = 3.sp)
         Text("Stored encrypted on this phone only. Marvis asks for your secret code before it ever fills it in.",
             fontSize = 12.sp, color = Color(0xFF9FB0BC))
         OutlinedTextField(label, { label = it }, singleLine = true, label = { Text("Service name (e.g. Facebook)") }, modifier = Modifier.fillMaxWidth())

@@ -1,20 +1,28 @@
-# Marvis AI v1.0.1
+# Marvis AI v1.1.0
 
-## This update
-**Automation**: open, close, type, scroll, toggles and video search/play run instantly, without an AI call. App names are matched tolerantly ("you tube", "what's app"), opens are verified, typing appends to the field and falls back to paste, YouTube results are waited for instead of tapped too early, and the "null" bug (JSON null read as the text "null") is fixed.
-**No thinking mode**: the thinking state, the "Let me think" cue and its setting are gone; replies are short and immediate.
-**Pure dark UI**: OLED black, charcoal surfaces, cyan glow, always dark, dark system bars, responsive layout, black floating HUD.
-**Voice**: far-field mic pipeline (Android 13+: hardware noise suppression, echo cancel, auto gain plus software gain, with automatic fallback), media-aware listening so the mic never pauses your video, tap to talk over media.
-**Free-only AI**: locked to OpenRouter's free tier (the openrouter/free router; free coding models found live). No model picker, no YouTube key, no paid web search. Free accounts allow about 50 AI requests a day, so most commands never use the AI.
-**Free data (no key)**: weather (Open-Meteo), news (Google News RSS), Wikipedia, exchange rates (open.er-api.com), crypto (CoinGecko), GitHub search. Optional free keys: GNews or NewsData.io, GitHub token.
-**Code help**: write, review and debug with a free coding model. Code is shown and copied to the clipboard, never read aloud; "debug what's on my screen" reads the screen text.
-**Troubleshooting**: Facebook recovery guidance (official pages only), app crashes, network, storage, slow phone, plus battery/RAM checks.
-**Password vault**: encrypted (Android Keystore), saved by voice, filled only after the secret code, only into the app or website it came from.
-**Kill switch**: a new command or "stop" cancels the running AI call, speech and steps at once.
+## Fixed
+- **Invisible dark-mode text.** Root cause: Compose's default text colour is black unless something supplies a content colour. The theme now wraps the app in a Surface that does, so even a bare `Text()` is light on the OLED background. Palette is exactly background #05070A, surface #0D1015, text #F2F2F2 / #E6E6E6 / #A0A0A0, accent #FFB300.
+- **AI failover.** Exponential backoff on 429 / 5xx / timeouts, rotation through backup models, live model discovery when a model name is retired (404), a 22 s ceiling, Retry-After respected. Works with OpenRouter, Gemini, Groq or a custom OpenAI-compatible endpoint.
+- **Defaults.** "Keep listening while media plays" and "Ask before repeating a task" are OFF (applied once, later choices are kept).
+- **Navigation-bar clipping.** `navigationBarsPadding()` plus a 28 dp spacer on the home screen, both sheets and settings.
+- **Voice names.** `en-in-x-ena-network` becomes "English (India) · Voice 1 · Online".
+
+## New
+- **Golden orb home screen** (native Canvas): wireframe sphere, orbital arcs, glowing core, 65 drifting particles, voice-synced breathing, 1.2 s boot sequence, spoken "Welcome back", waveform, live runtime log. Hold the orb for about 1.5 s for the control panel (Brain AI provider, wake word, voice, permission switches).
+- **C++ NDK core:** AES-256-GCM vault decryption with the key rebuilt from four shares in RAM, plus the audio DSP (RMS and the far-field gain stage).
+- **Encrypted skills:** a Gradle task encrypts `app/skills-src/` at build time; only the native library decrypts, in RAM; buffers are wiped after the request. One skill is loaded per request.
+- **Watch & Learn:** record UI steps by voice name (Room database), replay on command. Passwords are never recorded.
+- **Protocol modes:** study, gaming, night protocol, normal.
+- **Smart clipboard:** read, route, run, write back, without opening the app.
+- **Camera vision:** CameraX plus ML Kit offline OCR, plus multimodal description. Permission asked only when used.
+- **Live location:** approximate location, only when a command needs it.
+- **Keyless utilities:** Open-Meteo weather and air quality, Jina Reader, Nominatim plus Google Maps intents, Google News RSS, Wikipedia, CoinGecko, Frankfurter, dictionaryapi.dev, GitHub. Optional Tavily web search and GitHub token from the vault.
+- **Watchdog:** event-based health checks plus WorkManager; **panic stop:** Volume Up + Down.
+
+## Build secrets
+Never commit keys. Add `MARVIS_TAVILY_KEY` and `MARVIS_GITHUB_KEY` as GitHub Actions secrets (or in a local, git-ignored `local.properties`). They are encrypted into the vault during the build.
 
 ## Known limits
-- The AI is free-tier: about 50 requests a day, 20 a minute. Failed attempts count, so Marvis does not retry blindly.
-- Android hides password text from other apps, so passwords are typed once on Marvis's own secure screen.
-- X/Twitter's free API cannot read posts, so it is not used.
-- Closing an app sends it home and ends its background processes; apps with a foreground service can keep running.
-- Far-field boost needs Android 13+ and a speech service that accepts external audio; otherwise Marvis falls back by itself.
+- Encryption protects against unzipping the APK, not against a determined attacker with a debugger: anything the app can decrypt, they can too. A bundled key is shared by every user.
+- Android does not let an app re-enable its own accessibility service or start the microphone service from the background (Android 14+). The watchdog tells you instead.
+- Camera OCR reads Latin script by default.

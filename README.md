@@ -131,3 +131,15 @@ If this fails on AAPT2/KSP errors, use option C.
 - `security/VaultStore` (EncryptedSharedPreferences), `ui/VaultEntryActivity` (FLAG_SECURE), `MarvisBrain.vaultFill` (secret code first).
 - `voice/FarFieldMic` + `MarvisVoiceService.endBoostSession` (auto-fallback), `mediaPoll` (media-aware mic).
 - `device/Diagnostics`, `device/Troubleshooter`.
+
+## v1.1.0 architecture (Kotlin + C++ NDK)
+- `app/src/main/cpp/`: `aes_gcm.cpp` (AES-256-GCM decrypt), `marvis_native.cpp` (JNI: key assembly, vault decrypt, audio DSP), `CMakeLists.txt`.
+- `app/build.gradle.kts`: task `generateSkillVault` encrypts `app/skills-src/**` and the optional utility keys, and writes `vault_keys.h`.
+- `core/security` (NativeVault, SkillVault, PermissionGate), `core/audio` (NativeDsp, SpeechLevel, FarFieldMic, VoiceLabels),
+  `core/network` (BrainClient: providers, failover), `core/skills` (SkillEngine, ClipboardBridge), `core/automation` (WatchLearn,
+  ProtocolModes, Vision, LocationHelper, PanicStop, AgentIntents), `core/watchdog`, `ui/orb` (GoldenOrb, OrbScreen, ControlSheet).
+- Older packages (`ai`, `device`, `voice`, `ui`, `hologram`, `live`, `research`) are unchanged in place.
+
+## Secrets
+GitHub: repository Settings > Secrets and variables > Actions > New repository secret: `MARVIS_TAVILY_KEY`, `MARVIS_GITHUB_KEY` (both optional).
+Skills: put your own `SKILL.md` and reference files in `app/skills-src/<skill-name>/`. They are encrypted at build time. Keep the repository private if they are proprietary.

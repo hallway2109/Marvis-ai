@@ -102,6 +102,7 @@ class MarvisOverlayService : Service() {
     companion object {
         private const val CHANNEL = "overlay"
         private const val NOTIF_ID = 9
+        @Volatile var running = false
         private const val ORB_DP = 108                      // larger orb
         private const val BOX_WIDTH_DP = 220
         private const val LONG_PRESS_MS = 520L
@@ -142,6 +143,11 @@ class MarvisOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        running = true
+        // Event-based health check: when the screen turns on or the phone is unlocked, make sure Marvis is still alive.
+        androidx.core.content.ContextCompat.registerReceiver(this, healthReceiver,
+            android.content.IntentFilter().apply { addAction(Intent.ACTION_USER_PRESENT); addAction(Intent.ACTION_SCREEN_ON) },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         if (!Settings.canDrawOverlays(this) || !MarvisRuntime.active) { stopSelf(); return }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Marvis orb", NotificationManager.IMPORTANCE_MIN))
@@ -227,7 +233,13 @@ class MarvisOverlayService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
+    private val healthReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { com.marvis.ai.core.watchdog.Watchdog.checkSoon(context) }
+    }
+
     override fun onDestroy() {
+        running = false
+        runCatching { unregisterReceiver(healthReceiver) }
         main.removeCallbacksAndMessages(null)
         scope.cancel()
         HologramBus.available.value = false
@@ -457,7 +469,7 @@ private class PromptBox(context: Context) : LinearLayout(context) {
         background = GradientDrawable().apply {
             setColor(0xF0000000.toInt())
             cornerRadius = 14 * dp
-            setStroke((1f * dp).toInt(), 0x882EE6D6.toInt())
+            setStroke((1f * dp).toInt(), 0x88FFB300.toInt())
         }
         setPadding((11 * dp).toInt(), (7 * dp).toInt(), (11 * dp).toInt(), (7 * dp).toInt())
         for (t in listOf(sysView, userView, botView)) {
@@ -476,7 +488,7 @@ private class PromptBox(context: Context) : LinearLayout(context) {
 
     fun update(user: String?, bot: String?, botColor: Int, activity: String?) {
         setLine(sysView, "SYS", 0xFFFFB74D.toInt(), activity)
-        setLine(userView, "YOU", 0xFF2EE6D6.toInt(), user)
+        setLine(userView, "YOU", 0xFFFFB300.toInt(), user)
         setLine(botView, "MARVIS", botColor, bot)
     }
 
@@ -565,7 +577,7 @@ private class ArcMenuView(
 
     override fun onDraw(c: Canvas) {
         c.drawColor(Color.argb((110 * open.coerceIn(0f, 1f)).toInt(), 0, 0, 0))
-        val teal = 0xFF2EE6D6.toInt()
+        val teal = 0xFFFFB300.toInt()
 
         // arc track
         val r = radius * open
@@ -710,7 +722,7 @@ private class OrbBall(context: Context) : View(context) {
         val c = when (visual) {
             OrbVisual.OFF -> 0xFF5C6F8A.toInt()
             OrbVisual.MUTED -> 0xFFFFB74D.toInt()
-            OrbVisual.WAKE -> 0xFF2EE6D6.toInt()
+            OrbVisual.WAKE -> 0xFFFFB300.toInt()
             OrbVisual.STANDBY -> 0xFF5C7A99.toInt()
             OrbVisual.LISTENING -> 0xFFB8FFF5.toInt()
             OrbVisual.SPEAKING -> emotion.argb.toInt()

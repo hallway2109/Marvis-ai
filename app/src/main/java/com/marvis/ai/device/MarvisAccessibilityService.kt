@@ -19,6 +19,14 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.marvis.ai.MarvisApp
 import com.marvis.ai.MarvisRuntime
+import com.marvis.ai.core.automation.PanicStop
+import com.marvis.ai.core.automation.WatchLearn
+import android.view.KeyEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -40,12 +48,25 @@ class MarvisAccessibilityService : AccessibilityService() {
     }
 
     override fun onServiceConnected() { instance = this }
-    override fun onUnbind(intent: Intent?): Boolean { instance = null; return super.onUnbind(intent) }
+    /** Background work for event handlers: node scanning never runs on the main thread. */
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        instance = null
+        com.marvis.ai.core.watchdog.Watchdog.checkSoon(applicationContext)      // event: we just lost the service
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() { bgScope.cancel(); super.onDestroy() }
+
+    /** Volume Up + Volume Down together = panic stop. Never consumes a key. */
+    override fun onKeyEvent(event: KeyEvent): Boolean = PanicStop.onKey(event)
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString()
             if (pkg != null && !pkg.startsWith("com.android.systemui")) currentPackage = pkg
         }
+        if (event != null && WatchLearn.recording) WatchLearn.capture(event)       // copies a few fields; the work is on Dispatchers.Default
         if (event?.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) maybeOfferSave(event)
     }
 
@@ -68,11 +89,15 @@ class MarvisAccessibilityService : AccessibilityService() {
             val now = System.currentTimeMillis()
             if (pkg == lastOfferPkg && now - lastOfferAt < 10 * 60_000L) return
             if (app.vault.hasPackage(pkg)) return
-            val form = readLoginForm() ?: return
-            if (!form.passwordPresent || !form.passwordFilled) return
             lastOfferPkg = pkg; lastOfferAt = now
-            app.brain.note("Login detected. Say \"save password as\" and a name (for example \"save password as Facebook password\") to keep it in the vault.")
-            app.brain.say("I noticed a login. Say save password as, and a name, if you want me to keep it.")
+            bgScope.launch {                                              // the node walk happens off the main thread
+                val form = readLoginForm() ?: return@launch
+                if (!form.passwordPresent || !form.passwordFilled) { lastOfferAt = 0L; return@launch }
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                app.brain.note("Login detected. Say \"save password as\" and a name (for example \"save password as Facebook password\") to keep it in the vault.")
+                app.brain.say("I noticed a login. Say save password as, and a name, if you want me to keep it.")
+                }
+            }
         } catch (e: Exception) { /* never break the host app over this */ }
     }
     override fun onInterrupt() = Unit
@@ -167,6 +192,27 @@ class MarvisAccessibilityService : AccessibilityService() {
             field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
         return ok
+    }
+
+    // ---------- Watch & Learn replay ----------
+
+    /** Finds the recorded target (id, then text, then description, then screen position) and performs one step. */
+    suspend fun performReplayStep(kind: String, viewId: String, text: String, desc: String, bounds: IntArray, input: String): Boolean {
+        if (kind == "scroll_fwd") return scroll(true)
+        if (kind == "scroll_back") return scroll(false)
+        val root = rootInActiveWindow ?: return false
+        val node = (if (viewId.isNotEmpty()) findFirst(root) { idName(it) == viewId && it.isVisibleToUser } else null)
+            ?: (if (text.isNotEmpty()) findFirst(root) { it.isVisibleToUser && it.text?.toString() == text } else null)
+            ?: (if (desc.isNotEmpty()) findFirst(root) { it.isVisibleToUser && it.contentDescription?.toString() == desc } else null)
+        return when (kind) {
+            "click" -> when {
+                node != null -> clickNode(node) || tap(Rect().also { node.getBoundsInScreen(it) }.exactCenterX(), Rect().also { node.getBoundsInScreen(it) }.exactCenterY())
+                bounds.size == 4 && bounds[2] > bounds[0] && bounds[3] > bounds[1] -> tap((bounds[0] + bounds[2]) / 2f, (bounds[1] + bounds[3]) / 2f)
+                else -> false
+            }
+            "text" -> if (node != null && !node.isPassword) setFieldText(node, input) else false
+            else -> false
+        }
     }
 
     // ---------- Login forms (password vault) ----------

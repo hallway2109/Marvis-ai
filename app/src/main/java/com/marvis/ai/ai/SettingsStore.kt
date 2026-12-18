@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.marvis.ai.core.network.ProviderId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,8 +46,48 @@ class SettingsStore(ctx: Context) {
     }
     private val plain = ctx.getSharedPreferences("marvis_prefs", Context.MODE_PRIVATE)
 
-    private val _apiKey = MutableStateFlow(secure.getString(K_KEY, "").orEmpty())
+    init {
+        // v1.1 defaults: nothing may pause your media or ask before acting. Applied ONCE, so later choices are respected.
+        if (!plain.getBoolean("defaults_v11", false)) {
+            plain.edit().putBoolean(K_REPEAT, false).putBoolean("listen_during_media", false).putBoolean("defaults_v11", true).apply()
+        }
+    }
+
+    // ---- Brain AI provider (OpenRouter, Gemini, Groq or custom). Each provider keeps its own key in the Keystore-backed store.
+    private val _provider = MutableStateFlow(
+        runCatching { ProviderId.valueOf(plain.getString("provider", ProviderId.OPENROUTER.name) ?: "") }.getOrDefault(ProviderId.OPENROUTER))
+    val provider: StateFlow<ProviderId> = _provider.asStateFlow()
+
+    private fun keyName(p: ProviderId) = if (p == ProviderId.OPENROUTER) K_KEY else "key_${p.name.lowercase()}"
+
+    private val _apiKey = MutableStateFlow(secure.getString(keyName(_provider.value), "").orEmpty())
+    /** The key of the ACTIVE provider. */
     val apiKey: StateFlow<String> = _apiKey.asStateFlow()
+    fun keyFor(p: ProviderId): String = secure.getString(keyName(p), "").orEmpty()
+
+    fun setProvider(p: ProviderId) {
+        plain.edit().putString("provider", p.name).apply()
+        _provider.value = p
+        _apiKey.value = keyFor(p)
+    }
+
+    private val _customBase = MutableStateFlow(plain.getString("custom_base", "") ?: "")
+    val customBaseUrl: StateFlow<String> = _customBase.asStateFlow()
+    fun setCustomBaseUrl(v: String) { val x = v.trim().take(200); plain.edit().putString("custom_base", x).apply(); _customBase.value = x }
+
+    private val _customModel = MutableStateFlow(plain.getString("custom_model", "") ?: "")
+    val customModel: StateFlow<String> = _customModel.asStateFlow()
+    fun setCustomModel(v: String) { val x = v.trim().take(120); plain.edit().putString("custom_model", x).apply(); _customModel.value = x }
+
+    private val _onboarded = MutableStateFlow(plain.getBoolean("brain_onboarded", false))
+    /** False until the user has chosen a Brain AI provider once (the first-run prompt). */
+    val onboarded: StateFlow<Boolean> = _onboarded.asStateFlow()
+    fun markOnboarded() { plain.edit().putBoolean("brain_onboarded", true).apply(); _onboarded.value = true }
+
+    // ---- protocol modes: which app to bring forward
+    private val focusFlows = listOf("study", "gaming", "night").associateWith { MutableStateFlow(plain.getString("focus_$it", "") ?: "") }
+    fun focusApp(mode: String): StateFlow<String> = focusFlows.getValue(mode).asStateFlow()
+    fun setFocusApp(mode: String, app: String) { val x = app.trim().take(60); plain.edit().putString("focus_$mode", x).apply(); focusFlows.getValue(mode).value = x }
 
 
     private val _alwaysOn = MutableStateFlow(plain.getBoolean(K_ALWAYS, false))
@@ -64,7 +105,7 @@ class SettingsStore(ctx: Context) {
 
 
 
-    private val _askRepeat = MutableStateFlow(plain.getBoolean(K_REPEAT, true))
+    private val _askRepeat = MutableStateFlow(plain.getBoolean(K_REPEAT, false))
     val askRepeat: StateFlow<Boolean> = _askRepeat.asStateFlow()
     fun setAskRepeat(on: Boolean) { plain.edit().putBoolean(K_REPEAT, on).apply(); _askRepeat.value = on }
 
@@ -162,7 +203,7 @@ class SettingsStore(ctx: Context) {
 
     fun saveApiKey(k: String) {
         val v = k.trim()
-        secure.edit().putString(K_KEY, v).apply()
+        secure.edit().putString(keyName(_provider.value), v).apply()
         _apiKey.value = v
     }
 

@@ -408,7 +408,7 @@ class AIIntelligenceEngine(private val settings: SettingsStore, private val memo
         SystemPrompt.build(now, foregroundApp, settings.wakeName.value, memory.buildContext(userText))
 
     /** Drop repeated sentences and, if the model hit its token limit, cut back to the last complete sentence. */
-    fun finalize(c: Completion): String {
+    fun finalize(c: com.marvis.ai.core.network.Completion): String {
         val actions = ACTION.findAll(c.text).map { it.value }.toList()
         var body = ACTION.replace(c.text, "").trim()
         body = dedupe(body)

@@ -127,6 +127,10 @@ class MarvisViewModel(private val app: Application) : AndroidViewModel(app) {
     fun openSettings() = local.update { it.copy(showSettings = true) }
     fun closeSettings() = local.update { it.copy(showSettings = false) }
     fun testConnection() = brain.verifyConnection()
+    fun refreshStatus() = brain.refreshStatus()
+
+    /** Spoken once per launch, right after the boot animation; the microphone service is already running by then. */
+    fun welcome() { brain.say("Welcome back.") }
     fun refreshA11y() = local.update { it.copy(a11y = MarvisAccessibilityService.isRunning) }
 
     private fun hasMic() =

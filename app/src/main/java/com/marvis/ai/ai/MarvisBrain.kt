@@ -14,6 +14,23 @@ import com.marvis.ai.device.MarvisAccessibilityService
 import com.marvis.ai.device.ScreenCaptureHelper
 import com.marvis.ai.MainActivity
 import com.marvis.ai.MarvisApp
+import android.net.Uri
+import android.util.Base64
+import com.marvis.ai.core.RuntimeLog
+import com.marvis.ai.core.automation.AgentIntent
+import com.marvis.ai.core.automation.AgentParser
+import com.marvis.ai.core.automation.Launcher
+import com.marvis.ai.core.automation.LocationHelper
+import com.marvis.ai.core.automation.ProtocolModes
+import com.marvis.ai.core.automation.VisionBridge
+import com.marvis.ai.core.automation.VisionMode
+import com.marvis.ai.core.automation.WatchLearn
+import com.marvis.ai.core.security.SkillVault
+import com.marvis.ai.core.skills.SkillEngine
+import com.marvis.ai.core.skills.SkillRouter
+import com.marvis.ai.core.network.ApiException
+import com.marvis.ai.core.network.BrainClient
+import com.marvis.ai.core.network.Turn
 import com.marvis.ai.device.ActionResult
 import com.marvis.ai.device.Diagnostics
 import com.marvis.ai.device.Troubleshooter
@@ -48,6 +65,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.time.ZonedDateTime
@@ -101,12 +119,16 @@ class MarvisBrain(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutex = Mutex()
-    private val repo = OpenRouterRepository(settings)
+    private val repo = BrainClient(settings)
     private val engine = AIIntelligenceEngine(settings, memory)
     private val router = ActionRouter(ctx)
     private val unlocker = UnlockController(ctx, security)
     private val cleaner = SystemCleaner(ctx)
-    private val free = FreeApis(settings)
+    private val skillVault = SkillVault(ctx)
+    private val free = FreeApis(settings, skillVault)
+    private val skills = SkillEngine(ctx, skillVault, repo, free)
+    private val locator = LocationHelper(ctx, free)
+    private val protocols = ProtocolModes(ctx, settings) { name -> router.packageFor(name) }
     private val diag = Diagnostics(ctx)
     private val trouble = Troubleshooter(ctx, diag)
     private val research = ResearchEngine(repo, free)
@@ -142,12 +164,12 @@ class MarvisBrain(
 
     private fun setActivity(key: String, text: String?) {
         synchronized(activities) {
-            if (text == null) activities.remove(key) else activities[key] = text
+            if (text == null) activities.remove(key) else { if (activities[key] != text) RuntimeLog.add(key, text); activities[key] = text }
             _activity.value = activities.values.joinToString(" · ").ifBlank { null }
         }
     }
 
-    fun note(text: String) { addMessage(Role.SYSTEM, text) }
+    fun note(text: String) { addMessage(Role.SYSTEM, text); RuntimeLog.add("note", text) }
 
     private val tts = TtsManager(
         ctx,
@@ -252,7 +274,7 @@ class MarvisBrain(
 
     private suspend fun checkStatus() {
         if (settings.apiKey.value.isBlank()) {
-            setApi(ApiStatus.KEY_MISSING, "Add your free OpenRouter key in Settings")
+            setApi(ApiStatus.KEY_MISSING, "Hold the orb to choose a Brain AI provider and add a key")
             return
         }
         _state.update { it.copy(apiStatus = ApiStatus.CHECKING, apiDetail = "") }
@@ -262,7 +284,7 @@ class MarvisBrain(
         } catch (e: ApiException) {
             when (e.kind) {
                 ApiException.Kind.NETWORK -> setApi(ApiStatus.OFFLINE, friendly(e))
-                ApiException.Kind.AUTH -> setApi(ApiStatus.ERROR, "OpenRouter rejected the API key. Check it in Settings.")
+                ApiException.Kind.AUTH -> setApi(ApiStatus.ERROR, "${settings.provider.value.label} rejected the API key. Hold the orb to check it.")
                 else -> setApi(ApiStatus.ERROR, friendly(e))
             }
             scheduleRecheck()
@@ -498,6 +520,11 @@ class MarvisBrain(
         engine.quickActions(userText)?.let { actions -> runQuick(actions, repeat, userText, lang); return }
         engine.videoAction(userText)?.let { action -> runQuick(listOf(action), repeat, userText, lang, announce = true); return }
 
+        // Agent features: protocol modes, Watch & Learn, smart clipboard, camera vision. All parsed locally, never by the AI.
+        AgentParser.parse(userText)?.let { if (handleAgent(it, lang)) return }
+        // A skill named inline ("humanize: ..." or a YouTube link plus "summarize"): only that one skill is decrypted.
+        SkillRouter.inline(userText)?.let { (id, payload) -> handleInlineSkill(id, payload, lang); return }
+
         // Weather, news, exchange rates, GitHub, phone diagnostics, troubleshooting: free sources, no AI call.
         Intents.live(userText)?.let { handleLive(it, lang); return }
 
@@ -507,8 +534,8 @@ class MarvisBrain(
         _state.update { it.copy(working = true) }
         try {
             if (settings.apiKey.value.isBlank()) {
-                setApi(ApiStatus.KEY_MISSING, "Add your free OpenRouter key")
-                reply("[concerned] I need your free OpenRouter key first. Open Settings and paste it.", lang)
+                setApi(ApiStatus.KEY_MISSING, "Add a Brain AI key")
+                reply("[concerned] I need a Brain AI key first. Hold the orb for a moment, choose a provider and paste your key.", lang)
                 return
             }
 
@@ -525,7 +552,7 @@ class MarvisBrain(
             if (coding?.useScreen == true) {
                 AppForeground.ensureBackground()
                 delay(300)
-                val screen = MarvisAccessibilityService.instance?.dumpScreenText(5000).orEmpty()
+                val screen = withContext(Dispatchers.Default) { MarvisAccessibilityService.instance?.dumpScreenText(5000).orEmpty() }
                 content += if (screen.isNotBlank()) "\n\n[Text currently on the user's screen]\n$screen"
                            else "\n\n[The screen text could not be read: the Accessibility service is off.]"
             } else if (coding == null && engine.needsSearch(userText)) {
@@ -598,7 +625,7 @@ class MarvisBrain(
 
                     var i = 0
                     while (i < times) {
-                        val r = router.execute(a, userText, if (i == 0 && name !in SILENT) announcer else NO_ANNOUNCE)
+                        val r = withContext(Dispatchers.Default) { router.execute(a, userText, if (i == 0 && name !in SILENT) announcer else NO_ANNOUNCE) }
                         if (!r.ok) {
                             failed = true
                             addMessage(Role.SYSTEM, "⚠ ${r.message}")
@@ -741,7 +768,7 @@ class MarvisBrain(
             val times = if (repeat > 1 && name in REPEATABLE) repeat else 1
             var i = 0
             while (i < times) {
-                val r = router.execute(a, userText, if (announce && i == 0) announcer else NO_ANNOUNCE)
+                val r = withContext(Dispatchers.Default) { router.execute(a, userText, if (announce && i == 0) announcer else NO_ANNOUNCE) }
                 if (!r.ok) {
                     failed = true
                     addMessage(Role.SYSTEM, "⚠ ${r.message}")
@@ -893,18 +920,72 @@ class MarvisBrain(
         try {
             when (intent) {
                 is LiveIntent.Weather -> {
-                    val city = intent.city.ifBlank { settings.homeCity.value }
-                    if (city.isBlank()) {
-                        reply("[friendly] Which city? Say for example: weather in Delhi. You can also save a home city in Settings.", lang)
-                        return
+                    var w: FreeApis.Weather? = null
+                    if (intent.city.isBlank()) {
+                        setActivity("live", "Finding where you are")
+                        val here = locator.current()
+                        if (here != null) {
+                            RuntimeLog.add("location", "Location synced: ${here.label}")
+                            w = free.weatherAt(here.lat, here.lon, here.label)
+                        } else if (settings.homeCity.value.isNotBlank()) {
+                            w = free.weather(settings.homeCity.value)
+                        } else {
+                            reply("[friendly] I need your location or a city. Say for example: weather in Delhi, or allow location when I ask.", lang)
+                            return
+                        }
+                    } else {
+                        setActivity("live", "Weather: ${intent.city}")
+                        w = free.weather(intent.city)
                     }
-                    setActivity("live", "Weather: $city")
-                    val w = free.weather(city)
-                    if (w == null) reply("[concerned] I couldn't get the weather for ${safe(city)} right now.", lang)
+                    if (w == null) reply("[concerned] I couldn't get the weather right now.", lang)
                     else {
                         val hiLo = if (w.max != null && w.min != null) " Today's high is ${w.max.roundToInt()} and the low is ${w.min.roundToInt()}." else ""
                         val rain = w.rain?.let { " There is a $it percent chance of rain." }.orEmpty()
-                        reply("[friendly] In ${safe(w.place)} it is ${w.temp.roundToInt()} degrees with ${w.desc}, feels like ${w.feels.roundToInt()}.$hiLo$rain", lang)
+                        val aq = free.airQuality(w.lat, w.lon)?.let { " Air quality is ${it.category}, AQI ${it.usAqi}." }.orEmpty()
+                        reply("[friendly] In ${safe(w.place)} it is ${w.temp.roundToInt()} degrees with ${w.desc}, feels like ${w.feels.roundToInt()}.$hiLo$rain$aq", lang)
+                    }
+                }
+                is LiveIntent.AirQuality -> {
+                    val spot: Triple<Double, Double, String>? = if (intent.city.isBlank()) {
+                        locator.current()?.also { RuntimeLog.add("location", "Location synced: ${it.label}") }?.let { Triple(it.lat, it.lon, it.label) }
+                    } else free.nominatim(intent.city)?.let { Triple(it.lat, it.lon, it.name) }
+                    if (spot == null) reply("[concerned] I couldn't work out where. Allow location, or say: air quality in Delhi.", lang)
+                    else {
+                        val aq = free.airQuality(spot.first, spot.second)
+                        if (aq == null) reply("[concerned] I couldn't get the air quality right now.", lang)
+                        else reply("[calm] Air quality in ${safe(spot.third)} is ${aq.category}, AQI ${aq.usAqi}" +
+                            (aq.pm25?.let { ", fine particles ${it.roundToInt()} micrograms" } ?: "") + ".", lang)
+                    }
+                }
+                is LiveIntent.WhereAmI -> {
+                    val here = locator.current()
+                    if (here == null) reply("[concerned] I can't see your location. Allow it when I ask, and try again.", lang)
+                    else { RuntimeLog.add("location", "Location synced: ${here.label}"); reply("[calm] You're in ${safe(here.label)}.", lang) }
+                }
+                is LiveIntent.Define -> {
+                    val d = free.define(intent.word)
+                    if (d == null) reply("[concerned] I couldn't find ${safe(intent.word)} in the dictionary.", lang) else reply("[calm] ${safe(d)}", lang)
+                }
+                is LiveIntent.Navigate -> {
+                    setActivity("live", "Finding ${intent.destination}")
+                    val spot = free.nominatim(intent.destination)
+                    val target = if (spot != null) "${spot.lat},${spot.lon}" else Uri.encode(intent.destination)
+                    val maps = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$target")).setPackage("com.google.android.apps.maps")
+                    val ok = Launcher.start(appCtx, maps) ||
+                        Launcher.start(appCtx, Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(intent.destination)}")))
+                    RuntimeLog.add("maps", "Navigation started")
+                    reply(if (ok) "[calm] Navigating to ${safe(spot?.name ?: intent.destination)}." else "[concerned] I couldn't open a maps app.", lang)
+                }
+                is LiveIntent.WebSearch -> {
+                    setActivity("live", "Searching the web")
+                    val found = free.tavily(intent.query)
+                    if (found != null && (found.answer != null || found.hits.isNotEmpty())) {
+                        addMessage(Role.ASSISTANT, listOfNotNull(found.answer) .plus(found.hits.map { "• ${it.title} (${it.url})" }).joinToString("\n"), Emotion.CALM)
+                        reply("[calm] ${safe(found.answer ?: found.hits.first().snippet)}", lang)
+                    } else {
+                        val fallback = free.liveContext(intent.query)
+                        if (fallback.isBlank()) reply("[concerned] I couldn't search the web right now.", lang)
+                        else { addMessage(Role.ASSISTANT, fallback, Emotion.CALM); reply("[calm] ${safe(fallback.lines().first().take(280))}", lang) }
                     }
                 }
                 is LiveIntent.News -> {
@@ -980,6 +1061,127 @@ class MarvisBrain(
         }
     }
 
+    // ---------------- agent features ----------------
+
+    private suspend fun handleAgent(a: AgentIntent, lang: Lang): Boolean {
+        _state.update { it.copy(working = true) }
+        try {
+            when (a) {
+                is AgentIntent.Protocol -> {
+                    setActivity("mode", a.mode.label)
+                    val (said, open) = withContext(Dispatchers.Default) { protocols.apply(a.mode) }
+                    reply("[calm] ${safe(said)}", lang)
+                    open?.let { startSafely(it) }
+                }
+                is AgentIntent.Clipboard -> {
+                    setActivity("skill", "Smart clipboard")
+                    val r = skills.runClipboard(a.mode)
+                    if (r.ok) addMessage(Role.ASSISTANT, r.output.take(1500), Emotion.CALM)
+                    reply(if (r.ok) "[happy] ${r.spoken}" else "[concerned] ${safe(r.spoken)}", lang)
+                }
+                is AgentIntent.Vision -> handleVision(a.mode, lang)
+                is AgentIntent.LearnStart -> {
+                    if (MarvisAccessibilityService.instance == null) reply("[concerned] Turn on the Accessibility service first, then try again.", lang)
+                    else {
+                        WatchLearn.start(appCtx, a.name)
+                        reply("[friendly] I'm watching. Do the steps now, then say stop learning.", lang)
+                    }
+                }
+                AgentIntent.LearnStop -> {
+                    val r = WatchLearn.stop(appCtx)
+                    reply(if (r == null) "[concerned] I wasn't recording anything."
+                          else "[happy] Saved ${safe(r.first)} with ${r.second} steps." + if (r.third) " I skipped the password fields." else "", lang)
+                }
+                AgentIntent.LearnList -> {
+                    val names = WatchLearn.names(appCtx)
+                    reply(if (names.isEmpty()) "[friendly] You haven't taught me any workflows yet. Say: learn this as, and a name."
+                          else "[friendly] Your workflows: ${safe(names.joinToString(", "))}.", lang)
+                }
+                is AgentIntent.LearnDelete ->
+                    reply(if (WatchLearn.delete(appCtx, a.name)) "[calm] Deleted ${safe(a.name)}." else "[concerned] I have no workflow called ${safe(a.name)}.", lang)
+                is AgentIntent.Replay -> {
+                    if (!WatchLearn.exists(appCtx, a.name)) {
+                        if (a.explicit) reply("[concerned] I don't have a workflow called ${safe(a.name)}.", lang)
+                        return a.explicit                              // "run <something else>" goes on to the normal pipeline
+                    }
+                    setActivity("learn", "Replaying ${a.name}")
+                    announce("Running ${a.name}.", lang)
+                    val why = WatchLearn.replay(appCtx, a.name)
+                    reply(if (why.isEmpty()) "[happy] Done. Anything else?" else "[concerned] ${safe(why)}.", lang)
+                }
+            }
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reply("[concerned] That didn't work: ${e.message ?: "unknown error"}.", lang)
+            return true
+        } finally {
+            setActivity("mode", null); setActivity("skill", null); setActivity("learn", null)
+            _state.update { it.copy(working = false) }
+        }
+    }
+
+    /** Camera vision: ML Kit reads text on the phone (offline); a multimodal Brain model describes scenes when asked. */
+    private suspend fun handleVision(mode: VisionMode, lang: Lang) {
+        setActivity("vision", "Opening the camera")
+        RuntimeLog.add("vision", "Camera capture requested")
+        val shot = VisionBridge.capture(appCtx)
+        if (shot == null) {
+            reply("[concerned] I couldn't use the camera. Allow the camera permission when I ask, and try again.", lang)
+            return
+        }
+        RuntimeLog.add("vision", "Photo taken, ${shot.text.length} characters of text found")
+        val ocr = shot.text.replace(Regex("\\s+"), " ").trim()
+        if (mode == VisionMode.OCR) {
+            if (ocr.isBlank()) reply("[concerned] I couldn't find any text. Try more light and hold steadier.", lang)
+            else {
+                addMessage(Role.ASSISTANT, "Text I read:\n${shot.text.take(2000)}", Emotion.CALM)
+                tts.speak(listOf(Segment(Emotion.CALM, safe(ocr.take(600)))), flush = false, locale = lang.locale)
+            }
+            return
+        }
+        if (settings.apiKey.value.isBlank() || shot.jpeg == null) {
+            reply(if (ocr.isNotBlank()) "[calm] I can read text: ${safe(ocr.take(300))}" else "[concerned] I need a Brain AI key to describe pictures.", lang)
+            return
+        }
+        try {
+            val prompt = "Describe what the camera sees in two or three short sentences, for someone listening." +
+                if (ocr.isNotBlank()) "\nText found on the image by on-device OCR: ${ocr.take(600)}" else ""
+            val img = Base64.encodeToString(shot.jpeg, Base64.NO_WRAP)
+            val c = repo.complete(listOf(Turn("user", prompt, img)), "You are Marvis, a voice assistant. Answer briefly and plainly.", 300, "low")
+            reply("[calm] ${safe(c.text)}", lang)
+        } catch (e: ApiException) {
+            reply(if (ocr.isNotBlank()) "[calm] The AI couldn't describe it, but I can read: ${safe(ocr.take(300))}" else "[concerned] ${friendly(e)}", lang)
+        }
+    }
+
+    private suspend fun handleInlineSkill(id: String, payload: String, lang: Lang) {
+        _state.update { it.copy(working = true) }
+        try {
+            if (settings.apiKey.value.isBlank()) { reply("[concerned] I need a Brain AI key first. Hold the orb to add one.", lang); return }
+            setActivity("skill", "Skill: $id")
+            val input = if (id == "youtube-watch") (free.youtubeContext(payload) ?: "URL: $payload") else payload
+            val out = skills.run(id, input)
+            if (out == null) reply("[concerned] That skill isn't available in this build.", lang)
+            else {
+                addMessage(Role.ASSISTANT, out.take(1500), Emotion.CALM)
+                if (id == "humanizer") writeClipboard(out)
+                tts.speak(listOf(Segment(Emotion.CALM, safe(out.take(500)))), flush = false, locale = lang.locale)
+            }
+            followUp()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            reply("[concerned] ${friendly(e)}", lang)
+        } finally {
+            setActivity("skill", null)
+            _state.update { it.copy(working = false) }
+        }
+    }
+
+    private fun writeClipboard(text: String) = com.marvis.ai.core.skills.ClipboardBridge.write(appCtx, text)
+
     // ---------------- password vault ----------------
 
     private val vault get() = (appCtx as MarvisApp).vault
@@ -1023,7 +1225,7 @@ class MarvisBrain(
     private suspend fun vaultSave(label: String, lang: Lang) {
         AppForeground.ensureBackground()
         delay(250)
-        val form = MarvisAccessibilityService.instance?.readLoginForm()
+        val form = withContext(Dispatchers.Default) { MarvisAccessibilityService.instance?.readLoginForm() }
         val rawPkg = form?.pkg ?: MarvisAccessibilityService.currentPackage.orEmpty()
         val pkg = if (rawPkg == appCtx.packageName) "" else rawPkg
         val host = form?.host.orEmpty()
@@ -1081,16 +1283,16 @@ class MarvisBrain(
             return
         }
         if (entry.host.isNotEmpty()) {
-            val h = s.currentHost()
+            val h = withContext(Dispatchers.Default) { s.currentHost() }
             val same = h != null && (h == entry.host || h.endsWith("." + entry.host) || entry.host.endsWith("." + h))
             if (!same) {
                 reply("[concerned] This isn't ${safe(entry.host)}, so I won't fill the password here.", lang)
                 return
             }
         }
-        val r = s.fillLogin(entry.username, entry.password)
+        val r = withContext(Dispatchers.Default) { s.fillLogin(entry.username, entry.password) }
         if (r.ok && entry.pkg.isEmpty() && cur.isNotEmpty()) {               // first use: bind the login to this app from now on
-            vault.save(entry.copy(pkg = cur, host = s.currentHost().orEmpty()))
+            vault.save(entry.copy(pkg = cur, host = withContext(Dispatchers.Default) { s.currentHost().orEmpty() }))
         }
         reply(if (r.ok) "[happy] ${r.message}. Tap log in when you're ready." else "[concerned] Sorry, ${r.message}.", lang)
         if (r.ok) followUp()
@@ -1117,13 +1319,16 @@ class MarvisBrain(
         while (history.isNotEmpty() && (history.first().role != "user" || history.first().text.startsWith("[system data"))) history.removeAt(0)
     }
 
-    private fun friendly(e: ApiException) = when (e.kind) {
-        ApiException.Kind.AUTH -> "OpenRouter rejected the API key. Open Settings and check it."
-        ApiException.Kind.CREDITS -> "That free model needs a funded account right now. Try again in a moment."
-        ApiException.Kind.RATE_LIMIT -> "The free-model limit is reached. OpenRouter allows about 50 free requests a day without credits, and it resets at midnight UTC. Quick commands, weather, news and rates still work."
-        ApiException.Kind.SERVER -> "The free model is busy or overloaded. Try again shortly."
-        ApiException.Kind.MODEL -> "The free model isn't available right now. Try again in a moment."
-        ApiException.Kind.NETWORK -> "I can't reach the internet right now."
-        ApiException.Kind.OTHER -> "The API returned an error: ${e.message ?: "unknown error"}"
+    private fun friendly(e: ApiException): String {
+        val who = settings.provider.value.label
+        return when (e.kind) {
+            ApiException.Kind.AUTH -> "$who rejected the API key. Hold the orb to check it."
+            ApiException.Kind.CREDITS -> "$who says this model needs credits. I tried the backups too. Hold the orb to switch model or provider."
+            ApiException.Kind.RATE_LIMIT -> "$who is rate-limiting me right now. I retried and rotated through the backup models. Wait a minute, or hold the orb to switch provider. Quick commands, weather, news and rates still work."
+            ApiException.Kind.SERVER -> "$who is busy or overloaded. I retried and tried the backup models. Try again shortly."
+            ApiException.Kind.MODEL -> "$who has no working model for me right now. Hold the orb to check the model name."
+            ApiException.Kind.NETWORK -> if (e.message?.contains("No internet") == true) "I can't reach the internet right now." else "The connection to $who is unstable. Try again."
+            ApiException.Kind.OTHER -> "The AI provider returned an error: ${e.message ?: "unknown error"}"
+        }
     }
 }

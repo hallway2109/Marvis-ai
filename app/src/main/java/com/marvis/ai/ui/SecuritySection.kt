@@ -193,7 +193,7 @@ fun PatternGrid(resetKey: Int, onChange: (List<Int>) -> Unit) {
             }
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            val teal = Color(0xFF2EE6D6)
+            val teal = MarvisAccent
             for (k in 0 until seq.size - 1) {
                 drawLine(teal, dotCenter(seq[k] - 1), dotCenter(seq[k + 1] - 1), strokeWidth = 4.dp.toPx())
             }
